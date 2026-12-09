@@ -1,0 +1,114 @@
+name: Rust CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  schedule:
+    # Weekly, to catch new RustSec advisories and new stable lints between pushes.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-Dwarnings"
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  clippy:
+    name: Clippy (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # At least one of `sync`/`async` is required. With both `defmt` and `log`, `defmt` wins.
+        features:
+          - sync
+          - async
+          - sync,async
+          - sync,async,defmt
+          - sync,async,log
+          - sync,async,defmt,log
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets --no-default-features --features ${{ matrix.features }} -- -D warnings
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Each case runs through the blocking and the async driver of the features enabled.
+      # `defmt` is left out: host test binaries can't link without a defmt global logger.
+      - run: cargo test
+      - run: cargo test --no-default-features --features async
+      - run: cargo test --features async,log
+
+  no-std:
+    name: Build no_std (thumbv7m-none-eabi)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7m-none-eabi
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --target thumbv7m-none-eabi --no-default-features --features sync,async,defmt
+      - run: cargo build --target thumbv7m-none-eabi --no-default-features --features sync,async,log
+
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    env:
+      # Only prove it builds: lints differ between toolchains.
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: echo "version=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      # `+toolchain` is needed: rust-toolchain.toml would otherwise select stable.
+      - run: cargo +${{ steps.msrv.outputs.version }} check --all-targets --features async,defmt
+      - run: cargo +${{ steps.msrv.outputs.version }} test --features async
+
+  docs:
+    name: Docs
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: "-Dwarnings"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo doc --no-deps --features async
+
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
